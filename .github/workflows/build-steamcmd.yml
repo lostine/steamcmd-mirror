@@ -2,8 +2,8 @@ name: Build SteamCMD Mirror
 
 on:
   schedule:
-    # 每周一 UTC 03:00，即北京时间 11:00
-    - cron: "0 3 * * 1"
+    # 每天 UTC 03:00，即北京时间 11:00
+    - cron: "0 3 * * *"
   workflow_dispatch:
 
 permissions:
@@ -21,50 +21,72 @@ jobs:
       - name: 检出仓库（保活提交需要）
         uses: actions/checkout@v4
 
+      - name: 安装 32 位运行库
+        run: |
+          set -euo pipefail
+          # 关键步骤：只有存在原生 32 位库时 SteamCMD 才会生成 linux32 结构，
+          # 否则会退回自带的 steamrt64 运行时，与目标服务器的 linux32 结构不匹配，
+          # 导致服务器端还要额外下载约 42MB 适配文件。
+          sudo apt-get update
+          sudo apt-get install -y lib32gcc-s1
+
       - name: 下载官方 SteamCMD 安装包
         run: |
           set -euo pipefail
-          mkdir -p work/steamcmd
-          cd work/steamcmd
-          curl -fsSL --retry 3 --retry-delay 5 -o steamcmd_linux.tar.gz \
+          mkdir -p work
+          cd work
+          curl -fsSL --retry 3 --retry-delay 5 -o pkg.tar.gz \
             https://media.steampowered.com/client/installer/steamcmd_linux.tar.gz
-          tar -xzf steamcmd_linux.tar.gz
-          rm -f steamcmd_linux.tar.gz
+          tar -xzf pkg.tar.gz
+          rm -f pkg.tar.gz
           ls -la
 
       - name: 在 GitHub 上完成自更新
         run: |
           set -euo pipefail
-          cd work/steamcmd
+          cd work
           chmod +x steamcmd.sh
-          # 第一次触发下载与更新，第二次确保更新彻底完成
-          ./steamcmd.sh +login anonymous +quit
-          ./steamcmd.sh +login anonymous +quit
+          # 连续两次确保更新彻底完成
+          ./steamcmd.sh +quit
+          ./steamcmd.sh +quit
           ls -la
 
-      - name: 清理并打包
+      - name: 打包为扁平结构
         run: |
           set -euo pipefail
           cd work
-          rm -rf steamcmd/Steam/logs steamcmd/*.log
-          tar --exclude='steamcmd/Steam/logs' -czf steamcmd_linux.tar.gz steamcmd
-          tar -czf package.tar.gz -C steamcmd package
-          sha256sum steamcmd_linux.tar.gz package.tar.gz > SHA256SUMS
-          cat SHA256SUMS
-          du -sh steamcmd_linux.tar.gz package.tar.gz
+          if [ ! -d linux32 ] || [ ! -d package ]; then
+            echo "产物不符合预期：缺少 linux32 或 package 目录，可能退化成了 steamrt64 分支" >&2
+            ls -la
+            exit 1
+          fi
+          # 与官方包保持同样的扁平结构，只打运行必需的三项，
+          # 排除体积大且非必需的 32 位客户端库，SteamCMD 需要时会自行补齐。
+          tar -czf ../steamcmd_linux.tar.gz \
+            --exclude='linux32/steamclient.so' \
+            linux32 package steamcmd.sh
+          cd ..
+          sha256sum steamcmd_linux.tar.gz > SHA256SUMS
+          {
+            echo "built_at=$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+            echo "runner_os=$(. /etc/os-release && echo "$PRETTY_NAME")"
+            echo "installed_sha256=$(sha256sum work/package/steam_cmd_linux.installed | cut -d' ' -f1)"
+            echo "size_bytes=$(stat -c%s steamcmd_linux.tar.gz)"
+          } > version.txt
+          cat version.txt
+          ls -lh steamcmd_linux.tar.gz SHA256SUMS version.txt
 
       - name: 发布到 Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          cd work
-          NOTES="自动构建于 $(date -u '+%Y-%m-%d %H:%M UTC')，来源 https://media.steampowered.com/client/installer/steamcmd_linux.tar.gz"
+          NOTES="自动构建于 $(date -u '+%Y-%m-%d %H:%M UTC')，运行时分支 linux32，来源 https://media.steampowered.com/client/installer/steamcmd_linux.tar.gz"
           if gh release view steamcmd-latest >/dev/null 2>&1; then
-            gh release upload steamcmd-latest steamcmd_linux.tar.gz package.tar.gz SHA256SUMS --clobber
+            gh release upload steamcmd-latest steamcmd_linux.tar.gz SHA256SUMS version.txt --clobber
             gh release edit steamcmd-latest --notes "$NOTES"
           else
-            gh release create steamcmd-latest steamcmd_linux.tar.gz package.tar.gz SHA256SUMS \
+            gh release create steamcmd-latest steamcmd_linux.tar.gz SHA256SUMS version.txt \
               --title "SteamCMD $(date -u '+%Y-%m-%d')" \
               --notes "$NOTES"
           fi
