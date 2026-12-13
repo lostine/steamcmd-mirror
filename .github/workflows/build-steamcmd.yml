@@ -1,0 +1,80 @@
+name: Build SteamCMD Mirror
+
+on:
+  schedule:
+    # 每周一 UTC 03:00，即北京时间 11:00
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: steamcmd-mirror
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: 检出仓库（保活提交需要）
+        uses: actions/checkout@v4
+
+      - name: 下载官方 SteamCMD 安装包
+        run: |
+          set -euo pipefail
+          mkdir -p work/steamcmd
+          cd work/steamcmd
+          curl -fsSL --retry 3 --retry-delay 5 -o steamcmd_linux.tar.gz \
+            https://media.steampowered.com/client/installer/steamcmd_linux.tar.gz
+          tar -xzf steamcmd_linux.tar.gz
+          rm -f steamcmd_linux.tar.gz
+          ls -la
+
+      - name: 在 GitHub 上完成自更新
+        run: |
+          set -euo pipefail
+          cd work/steamcmd
+          chmod +x steamcmd.sh
+          # 第一次触发下载与更新，第二次确保更新彻底完成
+          ./steamcmd.sh +login anonymous +quit
+          ./steamcmd.sh +login anonymous +quit
+          ls -la
+
+      - name: 清理并打包
+        run: |
+          set -euo pipefail
+          cd work
+          rm -rf steamcmd/Steam/logs steamcmd/*.log
+          tar --exclude='steamcmd/Steam/logs' -czf steamcmd_linux.tar.gz steamcmd
+          tar -czf package.tar.gz -C steamcmd package
+          sha256sum steamcmd_linux.tar.gz package.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+          du -sh steamcmd_linux.tar.gz package.tar.gz
+
+      - name: 发布到 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd work
+          NOTES="自动构建于 $(date -u '+%Y-%m-%d %H:%M UTC')，来源 https://media.steampowered.com/client/installer/steamcmd_linux.tar.gz"
+          if gh release view steamcmd-latest >/dev/null 2>&1; then
+            gh release upload steamcmd-latest steamcmd_linux.tar.gz package.tar.gz SHA256SUMS --clobber
+            gh release edit steamcmd-latest --notes "$NOTES"
+          else
+            gh release create steamcmd-latest steamcmd_linux.tar.gz package.tar.gz SHA256SUMS \
+              --title "SteamCMD $(date -u '+%Y-%m-%d')" \
+              --notes "$NOTES"
+          fi
+
+      - name: 保活（避免 60 天无提交被停用定时任务）
+        run: |
+          set -euo pipefail
+          date -u '+%Y-%m-%d %H:%M UTC' > last-build.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add last-build.txt
+          git commit -m "chore: 更新构建时间戳 [skip ci]" || true
+          git push
