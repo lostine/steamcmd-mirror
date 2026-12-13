@@ -82,14 +82,19 @@ jobs:
         run: |
           set -euo pipefail
           NOTES="自动构建于 $(date -u '+%Y-%m-%d %H:%M UTC')，运行时分支 linux32，来源 https://media.steampowered.com/client/installer/steamcmd_linux.tar.gz"
-          if gh release view steamcmd-latest >/dev/null 2>&1; then
-            gh release upload steamcmd-latest steamcmd_linux.tar.gz SHA256SUMS version.txt --clobber
-            gh release edit steamcmd-latest --notes "$NOTES"
-          else
-            gh release create steamcmd-latest steamcmd_linux.tar.gz SHA256SUMS version.txt \
-              --title "SteamCMD $(date -u '+%Y-%m-%d')" \
-              --notes "$NOTES"
+          if ! gh release view steamcmd-latest >/dev/null 2>&1; then
+            gh release create steamcmd-latest --title "SteamCMD $(date -u '+%Y-%m-%d')" --notes "$NOTES"
           fi
+          # 只保留白名单资产：历史上传的 package.tar.gz 等无关文件会被清掉，
+          # 避免 Release 里堆着新旧混合的产物。
+          for name in $(gh release view steamcmd-latest --json assets -q '.assets[].name'); do
+            case "$name" in
+              steamcmd_linux.tar.gz|SHA256SUMS|version.txt) ;;
+              *) gh release delete-asset steamcmd-latest "$name" -y || true ;;
+            esac
+          done
+          gh release upload steamcmd-latest steamcmd_linux.tar.gz SHA256SUMS version.txt --clobber
+          gh release edit steamcmd-latest --notes "$NOTES"
 
       - name: 保活（避免 60 天无提交被停用定时任务）
         run: |
