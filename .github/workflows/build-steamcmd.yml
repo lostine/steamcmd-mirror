@@ -82,9 +82,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          RELEASE_TITLE="SteamCMD $(date -u '+%Y-%m-%d')"
           NOTES="自动构建于 $(date -u '+%Y-%m-%d %H:%M UTC')，运行时分支 linux32，来源 https://media.steampowered.com/client/installer/steamcmd_linux.tar.gz"
           if ! gh release view steamcmd-latest >/dev/null 2>&1; then
-            gh release create steamcmd-latest --title "SteamCMD $(date -u '+%Y-%m-%d')" --notes "$NOTES"
+            gh release create steamcmd-latest --title "$RELEASE_TITLE" --notes "$NOTES"
           fi
           # 只保留白名单资产：历史上传的 package.tar.gz 等无关文件会被清掉，
           # 避免 Release 里堆着新旧混合的产物。
@@ -95,7 +96,7 @@ jobs:
             esac
           done
           gh release upload steamcmd-latest steamcmd_linux.tar.gz SHA256SUMS version.txt --clobber
-          gh release edit steamcmd-latest --notes "$NOTES"
+          gh release edit steamcmd-latest --title "$RELEASE_TITLE" --notes "$NOTES"
 
       - name: 保活（避免 60 天无提交被停用定时任务）
         run: |
