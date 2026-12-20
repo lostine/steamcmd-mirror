@@ -2,12 +2,13 @@ name: Build SteamCMD Mirror
 
 on:
   schedule:
-    # 每天 UTC 03:00，即北京时间 11:00
-    - cron: "0 3 * * *"
+    # 每 3 天一次（每月 1/4/7/10/13/16/19/22/25/28 日）UTC 03:00，即北京时间 11:00
+    - cron: "0 3 */3 * *"
   workflow_dispatch:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: steamcmd-mirror
@@ -105,3 +106,17 @@ jobs:
           git add last-build.txt
           git commit -m "chore: 更新构建时间戳 [skip ci]" || true
           git push
+
+      - name: 清理历史构建记录（只保留本次）
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # 删除除本次运行外的所有历史记录，避免 Actions 页面堆积过多构建
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/workflows/build-steamcmd.yml/runs?per_page=100" \
+            --jq ".workflow_runs[] | select(.id != ${GITHUB_RUN_ID}) | .id" |
+          while read -r id; do
+            [ -z "$id" ] && continue
+            echo "删除历史构建记录: $id"
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/runs/$id" || true
+          done
